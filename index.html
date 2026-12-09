@@ -394,7 +394,7 @@
           </div>
           <p class="text-[11px] text-sub/80 text-center mt-6 leading-relaxed">交通時間為直線距離估算，點交通標籤可切換 步行 / 開車<br/>點卡片即開啟 Naver Map</p>
           <button @click="resetDay" class="mx-auto mt-4 block text-[11px] text-sub underline underline-offset-2 press">還原這一天的預設行程</button>
-          <p class="text-[10px] text-sub/60 text-center mt-3">版本 11/23-A（12/3・12/4 旅遊書版）</p>
+          <p class="text-[10px] text-sub/60 text-center mt-3">版本 12/09-A（花費匯出 Excel）</p>
         </div>
       </section>
 
@@ -600,6 +600,12 @@
             <span>信用卡 ₩{{ sumBy('信用卡').toLocaleString() }}</span>
           </div>
         </div>
+
+        <!-- 匯出 Excel -->
+        <button @click="exportExcel" :disabled="exporting"
+                class="mt-3 w-full flex items-center justify-center gap-2 py-3 rounded-[20px] bg-[#B9DAA5] text-ink font-maru text-[15px] press ink-b3">
+          <span>📊</span>{{ exporting ? '產生中…' : '匯出 Excel（' + expenses.length + ' 筆）' }}
+        </button>
 
         <!-- 類別小計 -->
         <div class="mt-4 flex gap-2 overflow-x-auto no-scrollbar">
@@ -1581,6 +1587,70 @@ createApp({
       else shopping.unshift({ ...clone(form), id: uid() });
       closeSheet(); showToast('已儲存');
     }
+    /* ---------- 匯出 Excel（SheetJS，按下時才載入） ---------- */
+    const exporting = ref(false);
+    function loadXLSX() {
+      if (window.XLSX) return Promise.resolve(window.XLSX);
+      return new Promise((resolve, reject) => {
+        const sc = document.createElement('script');
+        sc.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+        sc.onload = () => resolve(window.XLSX);
+        sc.onerror = reject;
+        document.head.appendChild(sc);
+      });
+    }
+    async function deliverFile(blob, filename) {
+      const file = new File([blob], filename, { type: blob.type });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try { await navigator.share({ files: [file], title: filename }); return; }
+        catch (e) { if (e && e.name === 'AbortError') return; }
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = filename;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    }
+    async function exportExcel() {
+      if (!expenses.length) return showToast('還沒有花費紀錄');
+      exporting.value = true;
+      const rate = fx.rates ? fx.rates.KRW : null;
+      const rows = [...expenses].sort((a, b) => (a.date || '').localeCompare(b.date || '')).map(e => ({
+        '日期': e.date || '', '類別': e.cat || '', '名稱': e.name || '',
+        '金額(韓元)': +e.amount || 0, '約台幣': krwToTwd(e.amount),
+        '付款方式': e.pay || '', '備註': e.note || '',
+      }));
+      const fname = `濟州旅行花費_${ymd(new Date())}`;
+      try {
+        const XLSX = await loadXLSX();
+        const wb = XLSX.utils.book_new();
+        const ws1 = XLSX.utils.json_to_sheet(rows);
+        ws1['!cols'] = [{ wch: 12 }, { wch: 8 }, { wch: 28 }, { wch: 12 }, { wch: 10 }, { wch: 10 }, { wch: 30 }];
+        ws1['!autofilter'] = { ref: ws1['!ref'] };
+        XLSX.utils.book_append_sheet(wb, ws1, '明細');
+        const sum = [['項目', '金額(韓元)', '約台幣'], ['總花費', totalKRW.value, krwToTwd(totalKRW.value)], [],
+          ['依類別', '', ''], ...EXP_CATS.map(c => [c, catSum(c), krwToTwd(catSum(c))]), [],
+          ['依付款方式', '', ''], ...['現金', '信用卡'].map(p => [p, sumBy(p), krwToTwd(sumBy(p))]), [],
+          ['依日期', '', ''], ...expenseGroups.value.slice().reverse().map(g => [g.date, g.total, krwToTwd(g.total)]), [],
+          ['換算匯率', rate ? `1 TWD = ${rate} KRW` : '未取得匯率', fx.status || '']];
+        const ws2 = XLSX.utils.aoa_to_sheet(sum);
+        ws2['!cols'] = [{ wch: 14 }, { wch: 14 }, { wch: 22 }];
+        XLSX.utils.book_append_sheet(wb, ws2, '總計');
+        const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+        await deliverFile(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), fname + '.xlsx');
+        showToast('Excel 已產生');
+      } catch (err) {
+        // 載不到 Excel 元件時，改匯出 CSV（Excel 也能開）
+        const head = Object.keys(rows[0]);
+        const esc = v => `"${String(v).replace(/"/g, '""')}"`;
+        const csv = '\ufeff' + [head.map(esc).join(','), ...rows.map(r => head.map(h => esc(r[h])).join(','))].join('\r\n');
+        await deliverFile(new Blob([csv], { type: 'text/csv;charset=utf-8' }), fname + '.csv');
+        showToast('網路不穩，已改匯出 CSV（Excel 可開）');
+      } finally {
+        exporting.value = false;
+      }
+    }
+
     function saveExpense() {
       if (!form.name.trim() || !form.amount) return showToast('請輸入名稱與金額');
       const s = sheet.value;
@@ -1679,7 +1749,7 @@ createApp({
       catFilter, visibleItems, hasHours, flightOf, segments, cycleMode, listEl,
       openNaver, curWeather, outfit, resetDay, cd, cdBoxes, sunriseInfo, regionOf, openMatjip, nearbyMatjip, locating, openCatchtable, NEARBY, NEAR_ME, searchNearMe, LAUNDRY, LAUNDRY_BADGE, areaOf, openNearby,
       fx, fxUnit, fxResult, fxQuick, krwToTwd,
-      shopping, expenses, info, totalKRW, sumBy, catSum, expenseGroups,
+      shopping, expenses, info, totalKRW, sumBy, catSum, expenseGroups, exportExcel, exporting,
       sheet, form, sheetTitle, confirmDelete, openSheet, closeSheet, editItem, onFab,
       saveItem, saveShop, saveExpense, saveInfo, doDelete, onPhoto,
       toast, bannerImg, bannerError, bannerSrc, onBannerError, onBannerLoad, fabRight,
